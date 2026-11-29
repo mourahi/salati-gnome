@@ -1,0 +1,8 @@
+{
+  "uuid": "salati@mourahi.local",
+  "name": "Salati",
+  "description": "Affiche les heures de prière et le compte à rebours dans la barre supérieure.",
+  "version": 1,
+  "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
+  "settings-schema": "org.gnome.shell.extensions.salati"
+}

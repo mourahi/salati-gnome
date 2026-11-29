@@ -1,0 +1,396 @@
+import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import Soup from 'gi://Soup';
+import St from 'gi://St';
+import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
+import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
+
+const PRAYERS = [
+    ['Fajr', 'الفجر'],
+    ['Dhuhr', 'الظهر'],
+    ['Asr', 'العصر'],
+    ['Maghrib', 'المغرب'],
+    ['Isha', 'العشاء'],
+];
+
+function dateString(date, timeZone = null) {
+    let year;
+    let month;
+    let day;
+
+    if (timeZone) {
+        const parts = new Intl.DateTimeFormat('en-CA', {
+            timeZone,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+        }).formatToParts(date);
+        const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+        ({year, month, day} = values);
+    } else {
+        year = date.getFullYear();
+        month = String(date.getMonth() + 1).padStart(2, '0');
+        day = String(date.getDate()).padStart(2, '0');
+    }
+
+    return `${day}-${month}-${year}`;
+}
+
+function shiftDateString(date, days) {
+    const [, day, month, year] = /^(\d{2})-(\d{2})-(\d{4})$/.exec(date);
+    const shifted = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day) + days));
+    return `${String(shifted.getUTCDate()).padStart(2, '0')}-${String(shifted.getUTCMonth() + 1).padStart(2, '0')}-${shifted.getUTCFullYear()}`;
+}
+
+function timeOnDate(date, time, timeZone = null) {
+    const match = /^(\d{1,2}):(\d{2})/.exec(time);
+    if (!match)
+        throw new Error(`Heure de prière invalide : ${time}`);
+
+    const hour = Number(match[1]);
+    const minute = Number(match[2]);
+    if (hour > 23 || minute > 59)
+        throw new Error(`Heure de prière invalide : ${time}`);
+
+    let values;
+    if (typeof date === 'string') {
+        const [, day, month, year] = /^(\d{2})-(\d{2})-(\d{4})$/.exec(date);
+        values = {day: Number(day), month: Number(month), year: Number(year)};
+    } else {
+        const parts = new Intl.DateTimeFormat('en-CA', {
+            timeZone: timeZone || undefined,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+        }).formatToParts(date);
+        values = Object.fromEntries(parts.map(part => [part.type, Number(part.value)]));
+    }
+
+    if (!timeZone)
+        return new Date(values.year, values.month - 1, values.day, hour, minute);
+
+    const wallTime = Date.UTC(values.year, values.month - 1, values.day, hour, minute);
+    const getOffset = instant => {
+        const zonedParts = new Intl.DateTimeFormat('en-CA', {
+            timeZone,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            hourCycle: 'h23',
+        }).formatToParts(new Date(instant));
+        const zoned = Object.fromEntries(zonedParts.map(part => [part.type, Number(part.value)]));
+        return Date.UTC(zoned.year, zoned.month - 1, zoned.day, zoned.hour, zoned.minute) - instant;
+    };
+
+    let instant = wallTime - getOffset(wallTime);
+    instant = wallTime - getOffset(instant);
+    return new Date(instant);
+}
+
+function formatRemaining(milliseconds) {
+    const minutes = Math.max(0, Math.ceil(milliseconds / 60000));
+    return `${minutes} min`;
+}
+
+export default class SalatiExtension extends Extension {
+    enable() {
+        this._settings = this.getSettings();
+        this._session = new Soup.Session({timeout: 15});
+        this._cancellable = new Gio.Cancellable();
+        this._timeZone = null;
+        this._today = null;
+        this._tomorrow = null;
+        this._lastFetch = 0;
+        this._refreshing = false;
+        this._refreshAgain = false;
+        this._playedAlarms = new Set();
+        this._audioProcesses = new Set();
+
+        this._button = new PanelMenu.Button(0.0, 'Salati');
+        this._indicatorBox = new St.BoxLayout({
+            style_class: 'panel-status-menu-box',
+        });
+        this._indicatorBox.add_child(new St.Icon({
+            icon_name: 'weather-clear-night-symbolic',
+            style_class: 'system-status-icon',
+        }));
+        this._label = new St.Label({
+            text: 'Salati',
+            y_align: Clutter.ActorAlign.CENTER,
+            style: 'margin-left: 6px; direction: rtl;',
+        });
+        this._indicatorBox.add_child(this._label);
+        this._button.add_child(this._indicatorBox);
+
+        this._nextPrayerItem = new PopupMenu.PopupMenuItem('Chargement des horaires…');
+        this._nextPrayerItem.setSensitive(false);
+        this._nextPrayerItem.label.set_style('font-weight: bold; direction: rtl;');
+        this._button.menu.addMenuItem(this._nextPrayerItem);
+        this._button.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        this._prayerItems = PRAYERS.map(([key, name]) => {
+            const item = new PopupMenu.PopupMenuItem(`${name}  —  --:--`);
+            item.setSensitive(false);
+            item.label.set_style('direction: rtl;');
+            this._button.menu.addMenuItem(item);
+            return item;
+        });
+        this._button.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        this._errorItem = new PopupMenu.PopupMenuItem('');
+        this._errorItem.setSensitive(false);
+        this._errorItem.hide();
+        this._button.menu.addMenuItem(this._errorItem);
+        const preferencesItem = new PopupMenu.PopupMenuItem('Préférences…');
+        preferencesItem.connect('activate', () => this.openPreferences());
+        this._button.menu.addMenuItem(preferencesItem);
+
+        Main.panel.addToStatusArea(this.uuid, this._button);
+
+        this._settingsSignals = [
+            this._settings.connect('changed::location-mode', () => this._locationChanged()),
+            this._settings.connect('changed::city', () => this._locationChanged()),
+            this._settings.connect('changed::country', () => this._locationChanged()),
+            this._settings.connect('changed::latitude', () => this._locationChanged()),
+            this._settings.connect('changed::longitude', () => this._locationChanged()),
+        ];
+        this._tickId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 30, () => {
+            this._updateCountdown();
+            this._checkAlarms();
+            if (Date.now() - this._lastFetch > 6 * 60 * 60 * 1000 ||
+                (this._today && dateString(new Date(), this._timeZone) !== this._today.date))
+                this._refresh();
+            return GLib.SOURCE_CONTINUE;
+        });
+        this._refresh();
+    }
+
+    disable() {
+        if (this._tickId) {
+            GLib.Source.remove(this._tickId);
+            this._tickId = null;
+        }
+        if (this._locationTimeout) {
+            GLib.Source.remove(this._locationTimeout);
+            this._locationTimeout = null;
+        }
+        for (const id of this._settingsSignals ?? [])
+            this._settings.disconnect(id);
+        this._settingsSignals = [];
+        this._cancellable?.cancel();
+        this._session?.abort();
+        for (const process of this._audioProcesses ?? [])
+            process.force_exit();
+        this._audioProcesses?.clear();
+        this._button?.destroy();
+        this._button = null;
+        this._session = null;
+        this._settings = null;
+    }
+
+    _locationChanged() {
+        this._timeZone = null;
+        this._today = null;
+        this._tomorrow = null;
+        this._lastFetch = 0;
+        if (this._locationTimeout)
+            GLib.Source.remove(this._locationTimeout);
+        this._locationTimeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, () => {
+            this._locationTimeout = null;
+            this._refresh();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _apiUrl(date) {
+        const encodedDate = encodeURIComponent(date);
+        if (this._settings.get_string('location-mode') === 'coordinates') {
+            const latitude = this._settings.get_double('latitude');
+            const longitude = this._settings.get_double('longitude');
+            return `https://api.aladhan.com/v1/timings/${encodedDate}?latitude=${latitude}&longitude=${longitude}`;
+        }
+
+        const city = encodeURIComponent(this._settings.get_string('city').trim());
+        const country = encodeURIComponent(this._settings.get_string('country').trim());
+        return `https://api.aladhan.com/v1/timingsByCity/${encodedDate}?city=${city}&country=${country}`;
+    }
+
+    async _fetchDay(date) {
+        const message = Soup.Message.new('GET', this._apiUrl(date));
+        const bytes = await new Promise((resolve, reject) => {
+            this._session.send_and_read_async(
+                message,
+                GLib.PRIORITY_DEFAULT,
+                this._cancellable,
+                (session, result) => {
+                    try {
+                        resolve(session.send_and_read_finish(result));
+                    } catch (error) {
+                        reject(error);
+                    }
+                }
+            );
+        });
+        if (message.status_code < 200 || message.status_code >= 300)
+            throw new Error(`Erreur HTTP ${message.status_code}`);
+
+        const response = JSON.parse(new TextDecoder().decode(bytes.get_data()));
+        if (response.code !== 200 || !response.data?.timings)
+            throw new Error(response.status || 'Réponse API invalide');
+        return response.data;
+    }
+
+    async _refresh() {
+        if (!this._button)
+            return;
+        if (this._refreshing) {
+            this._refreshAgain = true;
+            return;
+        }
+
+        this._refreshing = true;
+        this._errorItem.hide();
+        try {
+            const today = dateString(new Date(), this._timeZone);
+            const tomorrow = shiftDateString(today, 1);
+            const [todayData, tomorrowData] = await Promise.all([
+                this._fetchDay(today),
+                this._fetchDay(tomorrow),
+            ]);
+            if (!this._button)
+                return;
+
+            this._timeZone = todayData.meta?.timezone || this._timeZone;
+            this._today = {date: today, timings: todayData.timings};
+            this._tomorrow = {date: tomorrow, timings: tomorrowData.timings};
+            this._lastFetch = Date.now();
+            this._renderPrayerTimes();
+
+            // The first response gives us the location timezone; correct the request date
+            // if the selected location is already on a different calendar day.
+            if (dateString(new Date(), this._timeZone) !== today)
+                this._refreshAgain = true;
+        } catch (error) {
+            if (!this._button || this._cancellable.is_cancelled())
+                return;
+            console.error(`Salati: impossible de récupérer les horaires : ${error.message}`);
+            this._errorItem.label.text = `Erreur : ${error.message}`;
+            this._errorItem.show();
+            this._nextPrayerItem.label.text = 'Horaires indisponibles';
+            this._label.text = 'Salati — erreur';
+        } finally {
+            this._refreshing = false;
+            if (this._refreshAgain && this._button) {
+                this._refreshAgain = false;
+                this._refresh();
+            }
+        }
+    }
+
+    _renderPrayerTimes() {
+        if (!this._today)
+            return;
+        this._prayerItems.forEach((item, index) => {
+            const [key, name] = PRAYERS[index];
+            const time = this._today.timings[key]?.slice(0, 5);
+            item.label.text = `${name}  —  ${time || '--:--'}`;
+        });
+        this._updateCountdown();
+    }
+
+    _updateCountdown() {
+        if (!this._today || !this._tomorrow || !this._button)
+            return;
+
+        const now = new Date();
+        let next = null;
+        for (const [key, name] of PRAYERS) {
+            const time = this._today.timings[key]?.slice(0, 5);
+            if (!time)
+                continue;
+            const at = timeOnDate(this._today.date, time, this._timeZone);
+            if (at > now) {
+                next = {key, name, at};
+                break;
+            }
+        }
+
+        if (!next) {
+            const fajr = this._tomorrow.timings.Fajr?.slice(0, 5);
+            if (fajr)
+                next = {
+                    key: 'Fajr',
+                    name: 'Fajr',
+                    at: timeOnDate(this._tomorrow.date, fajr, this._timeZone),
+                };
+        }
+        if (!next)
+            return;
+
+        const remaining = formatRemaining(next.at.getTime() - now.getTime());
+        this._label.text = `${next.name} — ${remaining}`;
+        this._nextPrayerItem.label.text = `Prochaine prière : ${next.name} dans ${remaining}`;
+        this._prayerItems.forEach((item, index) => {
+            item.label.set_style(PRAYERS[index][0] === next.key ? 'font-weight: bold;' : null);
+        });
+    }
+
+    _checkAlarms() {
+        if (!this._settings.get_boolean('adhan-alarm-enabled'))
+            return;
+
+        const configuredAudioFile = this._settings.get_string('adhan-audio-file').trim();
+        const audioFile = configuredAudioFile || GLib.build_filenamev([this.path, 'adhan.mp3']);
+
+        const today = dateString(new Date(), this._timeZone);
+        if (this._alarmDay !== today) {
+            this._alarmDay = today;
+            this._playedAlarms.clear();
+        }
+
+        const now = new Date();
+        for (const day of [this._today, this._tomorrow]) {
+            if (!day)
+                continue;
+            for (const [key] of PRAYERS) {
+                const time = day.timings[key]?.slice(0, 5);
+                if (!time)
+                    continue;
+
+                const at = timeOnDate(day.date, time, this._timeZone);
+                const alarmId = `${day.date}:${key}`;
+                const elapsed = now.getTime() - at.getTime();
+                if (elapsed < 0 || elapsed >= 60_000 || this._playedAlarms.has(alarmId))
+                    continue;
+
+                this._playedAlarms.add(alarmId);
+                this._playAdhan(audioFile);
+            }
+        }
+    }
+
+    _playAdhan(audioFile) {
+        let process;
+        try {
+            process = Gio.Subprocess.new(['paplay', audioFile], Gio.SubprocessFlags.NONE);
+        } catch (error) {
+            console.error(`Salati: impossible de lire l’adhan : ${error.message}`);
+            return;
+        }
+
+        this._audioProcesses.add(process);
+        process.wait_check_async(null, (subprocess, result) => {
+            this._audioProcesses.delete(subprocess);
+            try {
+                if (!subprocess.wait_check_finish(result) && this._button)
+                    console.error('Salati: la lecture de l’adhan a échoué.');
+            } catch (error) {
+                if (this._button)
+                    console.error(`Salati: erreur pendant la lecture de l’adhan : ${error.message}`);
+            }
+        });
+    }
+}

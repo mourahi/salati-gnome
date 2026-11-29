@@ -1,0 +1,32 @@
+<schemalist>
+  <schema id="org.gnome.shell.extensions.salati" path="/org/gnome/shell/extensions/salati/">
+    <key name="location-mode" type="s">
+      <default>'city'</default>
+      <summary>Type d’emplacement</summary>
+    </key>
+    <key name="city" type="s">
+      <default>'Safi'</default>
+      <summary>Ville</summary>
+    </key>
+    <key name="country" type="s">
+      <default>'Morocco'</default>
+      <summary>Pays</summary>
+    </key>
+    <key name="latitude" type="d">
+      <default>32.2994</default>
+      <summary>Latitude</summary>
+    </key>
+    <key name="longitude" type="d">
+      <default>-9.2372</default>
+      <summary>Longitude</summary>
+    </key>
+    <key name="adhan-alarm-enabled" type="b">
+      <default>false</default>
+      <summary>Activer l’alarme de l’adhan</summary>
+    </key>
+    <key name="adhan-audio-file" type="s">
+      <default>''</default>
+      <summary>Fichier audio de l’adhan</summary>
+    </key>
+  </schema>
+</schemalist>
