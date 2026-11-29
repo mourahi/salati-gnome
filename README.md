@@ -36,4 +36,6 @@ fichier audio peut être choisi dans les préférences ; le lecteur `paplay` doi
 La valeur initiale est Safi, Morocco. Pour une requête par ville, l’extension
 utilise l’endpoint `timingsByCity` ; en mode coordonnées, elle utilise
 `timings`. L’API ne nécessite pas de clé. Les données de localisation sont
-envoyées à Aladhan pour obtenir les horaires.
+envoyées à Aladhan pour obtenir les horaires. La comparaison des horaires
+utilise l’heure locale du PC : son fuseau horaire doit correspondre à celui de
+la ville configurée.

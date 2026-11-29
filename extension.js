@@ -16,26 +16,10 @@ const PRAYERS = [
     ['Isha', 'العشاء'],
 ];
 
-function dateString(date, timeZone = null) {
-    let year;
-    let month;
-    let day;
-
-    if (timeZone) {
-        const parts = new Intl.DateTimeFormat('en-CA', {
-            timeZone,
-            year: 'numeric',
-            month: '2-digit',
-            day: '2-digit',
-        }).formatToParts(date);
-        const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
-        ({year, month, day} = values);
-    } else {
-        year = date.getFullYear();
-        month = String(date.getMonth() + 1).padStart(2, '0');
-        day = String(date.getDate()).padStart(2, '0');
-    }
-
+function dateString(date) {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
     return `${day}-${month}-${year}`;
 }
 
@@ -45,7 +29,7 @@ function shiftDateString(date, days) {
     return `${String(shifted.getUTCDate()).padStart(2, '0')}-${String(shifted.getUTCMonth() + 1).padStart(2, '0')}-${shifted.getUTCFullYear()}`;
 }
 
-function timeOnDate(date, time, timeZone = null) {
+function timeOnDate(date, time) {
     const match = /^(\d{1,2}):(\d{2})/.exec(time);
     if (!match)
         throw new Error(`Heure de prière invalide : ${time}`);
@@ -55,41 +39,8 @@ function timeOnDate(date, time, timeZone = null) {
     if (hour > 23 || minute > 59)
         throw new Error(`Heure de prière invalide : ${time}`);
 
-    let values;
-    if (typeof date === 'string') {
-        const [, day, month, year] = /^(\d{2})-(\d{2})-(\d{4})$/.exec(date);
-        values = {day: Number(day), month: Number(month), year: Number(year)};
-    } else {
-        const parts = new Intl.DateTimeFormat('en-CA', {
-            timeZone: timeZone || undefined,
-            year: 'numeric',
-            month: '2-digit',
-            day: '2-digit',
-        }).formatToParts(date);
-        values = Object.fromEntries(parts.map(part => [part.type, Number(part.value)]));
-    }
-
-    if (!timeZone)
-        return new Date(values.year, values.month - 1, values.day, hour, minute);
-
-    const wallTime = Date.UTC(values.year, values.month - 1, values.day, hour, minute);
-    const getOffset = instant => {
-        const zonedParts = new Intl.DateTimeFormat('en-CA', {
-            timeZone,
-            year: 'numeric',
-            month: '2-digit',
-            day: '2-digit',
-            hour: '2-digit',
-            minute: '2-digit',
-            hourCycle: 'h23',
-        }).formatToParts(new Date(instant));
-        const zoned = Object.fromEntries(zonedParts.map(part => [part.type, Number(part.value)]));
-        return Date.UTC(zoned.year, zoned.month - 1, zoned.day, zoned.hour, zoned.minute) - instant;
-    };
-
-    let instant = wallTime - getOffset(wallTime);
-    instant = wallTime - getOffset(instant);
-    return new Date(instant);
+    const [, day, month, year] = /^(\d{2})-(\d{2})-(\d{4})$/.exec(date);
+    return new Date(Number(year), Number(month) - 1, Number(day), hour, minute);
 }
 
 function formatRemaining(milliseconds) {
@@ -102,7 +53,6 @@ export default class SalatiExtension extends Extension {
         this._settings = this.getSettings();
         this._session = new Soup.Session({timeout: 15});
         this._cancellable = new Gio.Cancellable();
-        this._timeZone = null;
         this._today = null;
         this._tomorrow = null;
         this._lastFetch = 0;
@@ -110,6 +60,7 @@ export default class SalatiExtension extends Extension {
         this._refreshAgain = false;
         this._playedAlarms = new Set();
         this._audioProcesses = new Set();
+        this._stoppedAudioProcesses = new Set();
 
         this._button = new PanelMenu.Button(0.0, 'Salati');
         this._indicatorBox = new St.BoxLayout({
@@ -140,6 +91,10 @@ export default class SalatiExtension extends Extension {
             return item;
         });
         this._button.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        this._stopAdhanItem = new PopupMenu.PopupMenuItem('Arrêter l’adhan');
+        this._stopAdhanItem.connect('activate', () => this._stopAdhan());
+        this._stopAdhanItem.hide();
+        this._button.menu.addMenuItem(this._stopAdhanItem);
         this._errorItem = new PopupMenu.PopupMenuItem('');
         this._errorItem.setSensitive(false);
         this._errorItem.hide();
@@ -161,7 +116,7 @@ export default class SalatiExtension extends Extension {
             this._updateCountdown();
             this._checkAlarms();
             if (Date.now() - this._lastFetch > 6 * 60 * 60 * 1000 ||
-                (this._today && dateString(new Date(), this._timeZone) !== this._today.date))
+                (this._today && dateString(new Date()) !== this._today.date))
                 this._refresh();
             return GLib.SOURCE_CONTINUE;
         });
@@ -192,7 +147,6 @@ export default class SalatiExtension extends Extension {
     }
 
     _locationChanged() {
-        this._timeZone = null;
         this._today = null;
         this._tomorrow = null;
         this._lastFetch = 0;
@@ -254,7 +208,7 @@ export default class SalatiExtension extends Extension {
         this._refreshing = true;
         this._errorItem.hide();
         try {
-            const today = dateString(new Date(), this._timeZone);
+            const today = dateString(new Date());
             const tomorrow = shiftDateString(today, 1);
             const [todayData, tomorrowData] = await Promise.all([
                 this._fetchDay(today),
@@ -263,16 +217,11 @@ export default class SalatiExtension extends Extension {
             if (!this._button)
                 return;
 
-            this._timeZone = todayData.meta?.timezone || this._timeZone;
             this._today = {date: today, timings: todayData.timings};
             this._tomorrow = {date: tomorrow, timings: tomorrowData.timings};
             this._lastFetch = Date.now();
             this._renderPrayerTimes();
 
-            // The first response gives us the location timezone; correct the request date
-            // if the selected location is already on a different calendar day.
-            if (dateString(new Date(), this._timeZone) !== today)
-                this._refreshAgain = true;
         } catch (error) {
             if (!this._button || this._cancellable.is_cancelled())
                 return;
@@ -311,7 +260,7 @@ export default class SalatiExtension extends Extension {
             const time = this._today.timings[key]?.slice(0, 5);
             if (!time)
                 continue;
-            const at = timeOnDate(this._today.date, time, this._timeZone);
+            const at = timeOnDate(this._today.date, time);
             if (at > now) {
                 next = {key, name, at};
                 break;
@@ -324,7 +273,7 @@ export default class SalatiExtension extends Extension {
                 next = {
                     key: 'Fajr',
                     name: 'Fajr',
-                    at: timeOnDate(this._tomorrow.date, fajr, this._timeZone),
+                    at: timeOnDate(this._tomorrow.date, fajr),
                 };
         }
         if (!next)
@@ -345,7 +294,7 @@ export default class SalatiExtension extends Extension {
         const configuredAudioFile = this._settings.get_string('adhan-audio-file').trim();
         const audioFile = configuredAudioFile || GLib.build_filenamev([this.path, 'adhan.mp3']);
 
-        const today = dateString(new Date(), this._timeZone);
+        const today = dateString(new Date());
         if (this._alarmDay !== today) {
             this._alarmDay = today;
             this._playedAlarms.clear();
@@ -360,7 +309,7 @@ export default class SalatiExtension extends Extension {
                 if (!time)
                     continue;
 
-                const at = timeOnDate(day.date, time, this._timeZone);
+                const at = timeOnDate(day.date, time);
                 const alarmId = `${day.date}:${key}`;
                 const elapsed = now.getTime() - at.getTime();
                 if (elapsed < 0 || elapsed >= 60_000 || this._playedAlarms.has(alarmId))
@@ -382,15 +331,37 @@ export default class SalatiExtension extends Extension {
         }
 
         this._audioProcesses.add(process);
+        this._updateStopAdhanItem();
         process.wait_check_async(null, (subprocess, result) => {
             this._audioProcesses.delete(subprocess);
+            const wasStopped = this._stoppedAudioProcesses.delete(subprocess);
+            this._updateStopAdhanItem();
             try {
-                if (!subprocess.wait_check_finish(result) && this._button)
+                if (!subprocess.wait_check_finish(result) && this._button && !wasStopped)
                     console.error('Salati: la lecture de l’adhan a échoué.');
             } catch (error) {
-                if (this._button)
+                if (this._button && !wasStopped)
                     console.error(`Salati: erreur pendant la lecture de l’adhan : ${error.message}`);
             }
         });
+    }
+
+    _stopAdhan() {
+        for (const process of this._audioProcesses) {
+            this._stoppedAudioProcesses.add(process);
+            process.force_exit();
+        }
+        this._audioProcesses.clear();
+        this._updateStopAdhanItem();
+    }
+
+    _updateStopAdhanItem() {
+        if (!this._stopAdhanItem || !this._button)
+            return;
+
+        if (this._audioProcesses.size > 0)
+            this._stopAdhanItem.show();
+        else
+            this._stopAdhanItem.hide();
     }
 }
