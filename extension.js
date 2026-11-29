@@ -107,8 +107,13 @@ function timeOnDate(date, time, timeZone = null) {
 }
 
 function formatRemaining(milliseconds) {
-    const minutes = Math.max(0, Math.ceil(milliseconds / 60000));
-    return `${minutes} min`;
+    const totalMinutes = Math.max(0, Math.ceil(milliseconds / 60000));
+    if (totalMinutes < 60)
+        return `${totalMinutes}m`;
+
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    return minutes === 0 ? `${hours}h` : `${hours}h${minutes}m`;
 }
 
 export default class SalatiExtension extends Extension {
