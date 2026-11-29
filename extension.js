@@ -130,6 +130,8 @@ export default class SalatiExtension extends Extension {
         this._playedAlarms = new Set();
         this._audioProcesses = new Set();
         this._stoppedAudioProcesses = new Set();
+        this._suspendAt = null;
+        this._resumeAlarmGraceUntil = 0;
 
         this._button = new PanelMenu.Button(0.0, 'Salati');
         this._indicatorBox = new St.BoxLayout({
@@ -174,6 +176,17 @@ export default class SalatiExtension extends Extension {
 
         Main.panel.addToStatusArea(this.uuid, this._button);
 
+        this._loginSubscription = Gio.DBus.system.signal_subscribe(
+            'org.freedesktop.login1',
+            'org.freedesktop.login1.Manager',
+            'PrepareForSleep',
+            '/org/freedesktop/login1',
+            null,
+            Gio.DBusSignalFlags.NONE,
+            (_connection, _sender, _objectPath, _interfaceName, _signalName, parameters) =>
+                this._prepareForSleep(parameters.get_child_value(0).get_boolean())
+        );
+
         this._settingsSignals = [
             this._settings.connect('changed::location-mode', () => this._locationChanged()),
             this._settings.connect('changed::city', () => this._locationChanged()),
@@ -201,6 +214,10 @@ export default class SalatiExtension extends Extension {
             GLib.Source.remove(this._locationTimeout);
             this._locationTimeout = null;
         }
+        if (this._loginSubscription) {
+            Gio.DBus.system.signal_unsubscribe(this._loginSubscription);
+            this._loginSubscription = null;
+        }
         for (const id of this._settingsSignals ?? [])
             this._settings.disconnect(id);
         this._settingsSignals = [];
@@ -227,6 +244,24 @@ export default class SalatiExtension extends Extension {
             this._refresh();
             return GLib.SOURCE_REMOVE;
         });
+    }
+
+    _prepareForSleep(preparing) {
+        if (!this._button)
+            return;
+
+        if (preparing) {
+            this._suspendAt = new Date();
+            return;
+        }
+
+        const resumedAt = new Date();
+        if (this._suspendAt)
+            this._resumeAlarmGraceUntil = resumedAt.getTime() + 15 * 60_000;
+
+        this._updateCountdown();
+        this._checkAlarms();
+        this._refresh();
     }
 
     _apiUrl(date) {
@@ -297,6 +332,7 @@ export default class SalatiExtension extends Extension {
             this._tomorrow = {date: tomorrow, timings: tomorrowData.timings};
             this._lastFetch = Date.now();
             this._renderPrayerTimes();
+            this._checkAlarms();
 
         } catch (error) {
             if (!this._button || this._cancellable.is_cancelled())
@@ -388,7 +424,15 @@ export default class SalatiExtension extends Extension {
                 const at = timeOnDate(day.date, time, this._timeZone);
                 const alarmId = `${day.date}:${key}`;
                 const elapsed = now.getTime() - at.getTime();
-                if (elapsed < 0 || elapsed >= 60_000 || this._playedAlarms.has(alarmId))
+                const missedDuringSuspend =
+                    this._suspendAt &&
+                    now.getTime() <= this._resumeAlarmGraceUntil &&
+                    at >= this._suspendAt &&
+                    elapsed >= 0 &&
+                    elapsed < 15 * 60_000;
+                if (elapsed < 0 ||
+                    (!missedDuringSuspend && elapsed >= 60_000) ||
+                    this._playedAlarms.has(alarmId))
                     continue;
 
                 this._playedAlarms.add(alarmId);

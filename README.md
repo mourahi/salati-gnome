@@ -40,3 +40,7 @@ envoyées à Aladhan pour obtenir les horaires. L’extension utilise le fuseau
 horaire retourné par l’API pour la date, le compte à rebours et les alarmes.
 Cela évite les décalages lorsque le fuseau horaire du PC diffère de celui du lieu
 configuré.
+
+À la sortie de veille, l’extension recalcule immédiatement les horaires et les
+prochaines alarmes. Une prière passée pendant la veille peut déclencher l’adhan
+au réveil si elle a eu lieu depuis moins de 15 minutes.
