@@ -16,12 +16,27 @@ const PRAYERS = [
     ['Isha', 'العشاء'],
 ];
 
+function isLocalTimeZone(timeZone) {
+    if (!timeZone)
+        return true;
+    try {
+        return GLib.TimeZone.new_local().get_identifier() === timeZone;
+    } catch {
+        return false;
+    }
+}
+
 function dateString(date, timeZone = null) {
     let year;
     let month;
     let day;
 
-    if (timeZone) {
+    if (!timeZone || isLocalTimeZone(timeZone)) {
+        const localNow = GLib.DateTime.new_now(GLib.TimeZone.new_local());
+        year = localNow.get_year();
+        month = String(localNow.get_month()).padStart(2, '0');
+        day = String(localNow.get_day_of_month()).padStart(2, '0');
+    } else {
         const parts = new Intl.DateTimeFormat('en-CA', {
             timeZone,
             year: 'numeric',
@@ -30,10 +45,6 @@ function dateString(date, timeZone = null) {
         }).formatToParts(date);
         const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
         ({year, month, day} = values);
-    } else {
-        year = date.getFullYear();
-        month = String(date.getMonth() + 1).padStart(2, '0');
-        day = String(date.getDate()).padStart(2, '0');
     }
     return `${day}-${month}-${year}`;
 }
@@ -55,8 +66,18 @@ function timeOnDate(date, time, timeZone = null) {
         throw new Error(`Heure de prière invalide : ${time}`);
 
     const [, day, month, year] = /^(\d{2})-(\d{2})-(\d{4})$/.exec(date);
-    if (!timeZone)
-        return new Date(Number(year), Number(month) - 1, Number(day), hour, minute);
+    if (!timeZone || isLocalTimeZone(timeZone)) {
+        const zonedDate = GLib.DateTime.new(
+            GLib.TimeZone.new_local(),
+            Number(year),
+            Number(month),
+            Number(day),
+            hour,
+            minute,
+            0
+        );
+        return new Date(zonedDate.to_unix() * 1000);
+    }
 
     const wallTime = Date.UTC(Number(year), Number(month) - 1, Number(day), hour, minute);
     const getOffset = instant => {
