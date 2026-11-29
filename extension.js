@@ -16,10 +16,25 @@ const PRAYERS = [
     ['Isha', 'العشاء'],
 ];
 
-function dateString(date) {
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
+function dateString(date, timeZone = null) {
+    let year;
+    let month;
+    let day;
+
+    if (timeZone) {
+        const parts = new Intl.DateTimeFormat('en-CA', {
+            timeZone,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+        }).formatToParts(date);
+        const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+        ({year, month, day} = values);
+    } else {
+        year = date.getFullYear();
+        month = String(date.getMonth() + 1).padStart(2, '0');
+        day = String(date.getDate()).padStart(2, '0');
+    }
     return `${day}-${month}-${year}`;
 }
 
@@ -29,7 +44,7 @@ function shiftDateString(date, days) {
     return `${String(shifted.getUTCDate()).padStart(2, '0')}-${String(shifted.getUTCMonth() + 1).padStart(2, '0')}-${shifted.getUTCFullYear()}`;
 }
 
-function timeOnDate(date, time) {
+function timeOnDate(date, time, timeZone = null) {
     const match = /^(\d{1,2}):(\d{2})/.exec(time);
     if (!match)
         throw new Error(`Heure de prière invalide : ${time}`);
@@ -40,7 +55,34 @@ function timeOnDate(date, time) {
         throw new Error(`Heure de prière invalide : ${time}`);
 
     const [, day, month, year] = /^(\d{2})-(\d{2})-(\d{4})$/.exec(date);
-    return new Date(Number(year), Number(month) - 1, Number(day), hour, minute);
+    if (!timeZone)
+        return new Date(Number(year), Number(month) - 1, Number(day), hour, minute);
+
+    const wallTime = Date.UTC(Number(year), Number(month) - 1, Number(day), hour, minute);
+    const getOffset = instant => {
+        const parts = new Intl.DateTimeFormat('en-CA', {
+            timeZone,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            hourCycle: 'h23',
+        }).formatToParts(new Date(instant));
+        const values = Object.fromEntries(parts.map(part => [part.type, Number(part.value)]));
+        const zonedTime = Date.UTC(
+            values.year,
+            values.month - 1,
+            values.day,
+            values.hour,
+            values.minute
+        );
+        return zonedTime - instant;
+    };
+
+    let instant = wallTime - getOffset(wallTime);
+    instant = wallTime - getOffset(instant);
+    return new Date(instant);
 }
 
 function formatRemaining(milliseconds) {
@@ -53,6 +95,7 @@ export default class SalatiExtension extends Extension {
         this._settings = this.getSettings();
         this._session = new Soup.Session({timeout: 15});
         this._cancellable = new Gio.Cancellable();
+        this._timeZone = null;
         this._today = null;
         this._tomorrow = null;
         this._lastFetch = 0;
@@ -116,7 +159,7 @@ export default class SalatiExtension extends Extension {
             this._updateCountdown();
             this._checkAlarms();
             if (Date.now() - this._lastFetch > 6 * 60 * 60 * 1000 ||
-                (this._today && dateString(new Date()) !== this._today.date))
+                (this._today && dateString(new Date(), this._timeZone) !== this._today.date))
                 this._refresh();
             return GLib.SOURCE_CONTINUE;
         });
@@ -147,6 +190,7 @@ export default class SalatiExtension extends Extension {
     }
 
     _locationChanged() {
+        this._timeZone = null;
         this._today = null;
         this._tomorrow = null;
         this._lastFetch = 0;
@@ -208,7 +252,7 @@ export default class SalatiExtension extends Extension {
         this._refreshing = true;
         this._errorItem.hide();
         try {
-            const today = dateString(new Date());
+            const today = dateString(new Date(), this._timeZone);
             const tomorrow = shiftDateString(today, 1);
             const [todayData, tomorrowData] = await Promise.all([
                 this._fetchDay(today),
@@ -217,6 +261,12 @@ export default class SalatiExtension extends Extension {
             if (!this._button)
                 return;
 
+            this._timeZone = todayData.meta?.timezone || this._timeZone;
+            const locationToday = dateString(new Date(), this._timeZone);
+            if (locationToday !== today) {
+                this._refreshAgain = true;
+                return;
+            }
             this._today = {date: today, timings: todayData.timings};
             this._tomorrow = {date: tomorrow, timings: tomorrowData.timings};
             this._lastFetch = Date.now();
@@ -260,7 +310,7 @@ export default class SalatiExtension extends Extension {
             const time = this._today.timings[key]?.slice(0, 5);
             if (!time)
                 continue;
-            const at = timeOnDate(this._today.date, time);
+            const at = timeOnDate(this._today.date, time, this._timeZone);
             if (at > now) {
                 next = {key, name, at};
                 break;
@@ -273,7 +323,7 @@ export default class SalatiExtension extends Extension {
                 next = {
                     key: 'Fajr',
                     name: 'Fajr',
-                    at: timeOnDate(this._tomorrow.date, fajr),
+                    at: timeOnDate(this._tomorrow.date, fajr, this._timeZone),
                 };
         }
         if (!next)
@@ -294,7 +344,7 @@ export default class SalatiExtension extends Extension {
         const configuredAudioFile = this._settings.get_string('adhan-audio-file').trim();
         const audioFile = configuredAudioFile || GLib.build_filenamev([this.path, 'adhan.mp3']);
 
-        const today = dateString(new Date());
+        const today = dateString(new Date(), this._timeZone);
         if (this._alarmDay !== today) {
             this._alarmDay = today;
             this._playedAlarms.clear();
@@ -309,7 +359,7 @@ export default class SalatiExtension extends Extension {
                 if (!time)
                     continue;
 
-                const at = timeOnDate(day.date, time);
+                const at = timeOnDate(day.date, time, this._timeZone);
                 const alarmId = `${day.date}:${key}`;
                 const elapsed = now.getTime() - at.getTime();
                 if (elapsed < 0 || elapsed >= 60_000 || this._playedAlarms.has(alarmId))
