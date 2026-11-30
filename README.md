@@ -32,6 +32,11 @@ saisir latitude et longitude. Vous pouvez aussi activer l’alarme de l’adhan,
 qui utilise par défaut le fichier `adhan.mp3` inclus dans l’extension. Un autre
 fichier audio peut être choisi dans les préférences ; le lecteur `paplay` doit
 être installé. La prochaine prière est affichée en gras dans la liste.
+À l’heure d’une prière, son nom remplace temporairement l’icône dans la barre
+supérieure pendant 10 minutes.
+Les horaires sont conservés localement et réutilisés après le redémarrage de la
+session. L’API est consultée une fois par jour et après un changement
+d’emplacement.
 
 La valeur initiale est Safi, Morocco. Pour une requête par ville, l’extension
 utilise l’endpoint `timingsByCity` ; en mode coordonnées, elle utilise

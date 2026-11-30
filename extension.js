@@ -124,7 +124,6 @@ export default class SalatiExtension extends Extension {
         this._timeZone = null;
         this._today = null;
         this._tomorrow = null;
-        this._lastFetch = 0;
         this._refreshing = false;
         this._refreshAgain = false;
         this._playedAlarms = new Set();
@@ -137,10 +136,11 @@ export default class SalatiExtension extends Extension {
         this._indicatorBox = new St.BoxLayout({
             style_class: 'panel-status-menu-box',
         });
-        this._indicatorBox.add_child(new St.Icon({
+        this._prayerIcon = new St.Icon({
             icon_name: 'weather-clear-night-symbolic',
             style_class: 'system-status-icon',
-        }));
+        });
+        this._indicatorBox.add_child(this._prayerIcon);
         this._label = new St.Label({
             text: 'Salati',
             y_align: Clutter.ActorAlign.CENTER,
@@ -175,6 +175,10 @@ export default class SalatiExtension extends Extension {
         this._button.menu.addMenuItem(preferencesItem);
 
         Main.panel.addToStatusArea(this.uuid, this._button);
+        if (this._restoreCachedPrayerTimes()) {
+            this._renderPrayerTimes();
+            this._checkAlarms();
+        }
 
         this._loginSubscription = Gio.DBus.system.signal_subscribe(
             'org.freedesktop.login1',
@@ -197,8 +201,8 @@ export default class SalatiExtension extends Extension {
         this._tickId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 30, () => {
             this._updateCountdown();
             this._checkAlarms();
-            if (Date.now() - this._lastFetch > 6 * 60 * 60 * 1000 ||
-                (this._today && dateString(new Date(), this._timeZone) !== this._today.date))
+            if (!this._today ||
+                dateString(new Date(), this._timeZone) !== this._today.date)
                 this._refresh();
             return GLib.SOURCE_CONTINUE;
         });
@@ -236,7 +240,6 @@ export default class SalatiExtension extends Extension {
         this._timeZone = null;
         this._today = null;
         this._tomorrow = null;
-        this._lastFetch = 0;
         if (this._locationTimeout)
             GLib.Source.remove(this._locationTimeout);
         this._locationTimeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, () => {
@@ -277,6 +280,60 @@ export default class SalatiExtension extends Extension {
         return `https://api.aladhan.com/v1/timingsByCity/${encodedDate}?city=${city}&country=${country}`;
     }
 
+    _locationKey() {
+        if (this._settings.get_string('location-mode') === 'coordinates')
+            return JSON.stringify([
+                'coordinates',
+                this._settings.get_double('latitude'),
+                this._settings.get_double('longitude'),
+            ]);
+
+        return JSON.stringify([
+            'city',
+            this._settings.get_string('city').trim(),
+            this._settings.get_string('country').trim(),
+        ]);
+    }
+
+    _restoreCachedPrayerTimes() {
+        const cached = this._settings.get_string('prayer-times-cache');
+        if (!cached)
+            return false;
+
+        let data;
+        try {
+            data = JSON.parse(cached);
+        } catch (error) {
+            console.error(`Salati: cache des horaires invalide : ${error.message}`);
+            return false;
+        }
+
+        if (!data || data.location !== this._locationKey() ||
+            typeof data.today?.date !== 'string' ||
+            typeof data.tomorrow?.date !== 'string' ||
+            !data.today.timings || !data.tomorrow.timings ||
+            (data.timeZone !== null && typeof data.timeZone !== 'string') ||
+            !/^\d{2}-\d{2}-\d{4}$/.test(data.today.date) ||
+            !/^\d{2}-\d{2}-\d{4}$/.test(data.tomorrow.date))
+            return false;
+
+        let today;
+        try {
+            today = dateString(new Date(), data.timeZone);
+        } catch (error) {
+            console.error(`Salati: fuseau horaire invalide dans le cache : ${error.message}`);
+            return false;
+        }
+        if (data.today.date !== today ||
+            data.tomorrow.date !== shiftDateString(today, 1))
+            return false;
+
+        this._timeZone = data.timeZone;
+        this._today = data.today;
+        this._tomorrow = data.tomorrow;
+        return true;
+    }
+
     async _fetchDay(date) {
         const message = Soup.Message.new('GET', this._apiUrl(date));
         const bytes = await new Promise((resolve, reject) => {
@@ -309,6 +366,9 @@ export default class SalatiExtension extends Extension {
             this._refreshAgain = true;
             return;
         }
+        if (this._today && this._tomorrow &&
+            dateString(new Date(), this._timeZone) === this._today.date)
+            return;
 
         this._refreshing = true;
         this._errorItem.hide();
@@ -330,7 +390,14 @@ export default class SalatiExtension extends Extension {
             }
             this._today = {date: today, timings: todayData.timings};
             this._tomorrow = {date: tomorrow, timings: tomorrowData.timings};
-            this._lastFetch = Date.now();
+            const cache = JSON.stringify({
+                location: this._locationKey(),
+                timeZone: this._timeZone,
+                today: this._today,
+                tomorrow: this._tomorrow,
+            });
+            if (!this._settings.set_string('prayer-times-cache', cache))
+                console.error('Salati: impossible d’enregistrer le cache des horaires.');
             this._renderPrayerTimes();
             this._checkAlarms();
 
@@ -367,6 +434,25 @@ export default class SalatiExtension extends Extension {
             return;
 
         const now = new Date();
+        let activePrayer = null;
+        for (const day of [this._today, this._tomorrow]) {
+            for (const [key, name] of PRAYERS) {
+                const time = day.timings[key]?.slice(0, 5);
+                if (!time)
+                    continue;
+
+                const at = timeOnDate(day.date, time, this._timeZone);
+                if (now >= at && now.getTime() < at.getTime() + 10 * 60_000)
+                    activePrayer = {name};
+            }
+        }
+        if (activePrayer) {
+            this._prayerIcon.hide();
+            this._label.text = `${activePrayer.name} maintenant`;
+        } else {
+            this._prayerIcon.show();
+        }
+
         let next = null;
         for (const [key, name] of PRAYERS) {
             const time = this._today.timings[key]?.slice(0, 5);
@@ -392,7 +478,8 @@ export default class SalatiExtension extends Extension {
             return;
 
         const remaining = formatRemaining(next.at.getTime() - now.getTime());
-        this._label.text = `${next.name} — ${remaining}`;
+        if (!activePrayer)
+            this._label.text = `${next.name} — ${remaining}`;
         this._nextPrayerItem.label.text = `Prochaine prière : ${next.name} dans ${remaining}`;
         this._prayerItems.forEach((item, index) => {
             item.label.set_style(PRAYERS[index][0] === next.key ? 'font-weight: bold;' : null);

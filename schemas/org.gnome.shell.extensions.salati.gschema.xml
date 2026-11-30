@@ -28,5 +28,9 @@
       <default>''</default>
       <summary>Fichier audio de l’adhan</summary>
     </key>
+    <key name="prayer-times-cache" type="s">
+      <default>''</default>
+      <summary>Cache local des horaires de prière</summary>
+    </key>
   </schema>
 </schemalist>
