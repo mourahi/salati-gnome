@@ -27,25 +27,34 @@ glib-compile-schemas \
 
 Activez ensuite **Salati** dans l’application **Extensions**. Pour une session
 GNOME X11, vous pouvez également vous déconnecter puis vous reconnecter.
-Ouvrez les préférences de l’extension pour choisir une ville et un pays, ou
-saisir latitude et longitude. Vous pouvez aussi activer l’alarme de l’adhan,
-qui utilise par défaut le fichier `adhan.mp3` inclus dans l’extension. Un autre
-fichier audio peut être choisi dans les préférences ; le lecteur `paplay` doit
-être installé. La prochaine prière est affichée en gras dans la liste.
-À l’heure d’une prière, son nom remplace temporairement l’icône dans la barre
-supérieure pendant 10 minutes.
-Les horaires sont conservés localement et réutilisés après le redémarrage de la
-session. L’API est consultée une fois par jour et après un changement
-d’emplacement.
+
+## Fonctionnalités
+
+- **Compte à rebours** en temps réel vers la prochaine prière, affiché dans
+  la barre supérieure (rafraîchi toutes les 30 secondes).
+- **Menu popup** listant les cinq prières du jour, la prochaine prière étant
+  mise en évidence en gras.
+- **Pendant une prière** (10 minutes après le début), son nom remplace
+  temporairement l’icône dans la barre.
+- **Choix de la langue** : arabe (RTL), français, anglais ou chinois.
+  Basculement instantané depuis les préférences.
+- **Sélection de la ville** : recherche dans une liste de ~400 villes
+  classées par pays, ou saisie manuelle de latitude / longitude.
+- **Alarme de l’adhan** : lecture automatique au moment de chaque prière
+  (lecteur `paplay`, fichier audio au choix, valeur par défaut `adhan.mp3`
+  inclus). Bouton « Arrêter l’adhan » dans le menu.
+- **Cache local** des horaires : l’API Aladhan n’est consultée qu’une fois
+  par jour et après un changement d’emplacement.
+- **Sortie de veille** : recalcul immédiat des horaires et alarmes. Une
+  prière manquée pendant la veille peut déclencher l’adhan au réveil
+  (jusqu’à 15 minutes de grâce).
+
+## Configuration
 
 La valeur initiale est Safi, Morocco. Pour une requête par ville, l’extension
 utilise l’endpoint `timingsByCity` ; en mode coordonnées, elle utilise
 `timings`. L’API ne nécessite pas de clé. Les données de localisation sont
 envoyées à Aladhan pour obtenir les horaires. L’extension utilise le fuseau
-horaire retourné par l’API pour la date, le compte à rebours et les alarmes.
-Cela évite les décalages lorsque le fuseau horaire du PC diffère de celui du lieu
-configuré.
-
-À la sortie de veille, l’extension recalcule immédiatement les horaires et les
-prochaines alarmes. Une prière passée pendant la veille peut déclencher l’adhan
-au réveil si elle a eu lieu depuis moins de 15 minutes.
+horaire retourné par l’API pour la date, le compte à rebours et les alarmes,
+ce qui évite les décalages lorsque le fuseau horaire du PC diffère de celui
+du lieu configuré.

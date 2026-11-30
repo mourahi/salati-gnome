@@ -8,13 +8,140 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-const PRAYERS = [
-    ['Fajr', 'الفجر'],
-    ['Dhuhr', 'الظهر'],
-    ['Asr', 'العصر'],
-    ['Maghrib', 'المغرب'],
-    ['Isha', 'العشاء'],
-];
+const PRAYERS = ['Fajr', 'Dhuhr', 'Asr', 'Maghrib', 'Isha'];
+const AVAILABLE_LANGUAGES = ['ar', 'fr', 'en', 'zh'];
+
+// Display strings for each supported language. RTL styling is enabled for
+// Arabic so labels flow correctly; the popup menu itself stays LTR.
+const LOCALES = {
+    ar: {
+        rtl: true,
+        defaultLabel: 'صلاتي',
+        loading: 'جارٍ تحميل المواقيت…',
+        stopAdhan: 'إيقاف الأذان',
+        preferences: 'التفضيلات…',
+        unavailable: 'المواقيت غير متاحة',
+        errorPrefix: 'خطأ',
+        errorSuffix: 'خطأ',
+        formatActive: name => `${name} الآن`,
+        formatNext: (name, remaining) => `الصلاة القادمة: ${name} — ${remaining}`,
+        prayers: {
+            Fajr: 'الفجر',
+            Dhuhr: 'الظهر',
+            Asr: 'العصر',
+            Maghrib: 'المغرب',
+            Isha: 'العشاء',
+        },
+    },
+    fr: {
+        rtl: false,
+        defaultLabel: 'Salati',
+        loading: 'Chargement des horaires…',
+        stopAdhan: 'Arrêter l’adhan',
+        preferences: 'Préférences…',
+        unavailable: 'Horaires indisponibles',
+        errorPrefix: 'Erreur',
+        errorSuffix: 'erreur',
+        formatActive: name => `${name} maintenant`,
+        formatNext: (name, remaining) => `Prochaine prière : ${name} dans ${remaining}`,
+        prayers: {
+            Fajr: 'Fajr',
+            Dhuhr: 'Dhuhr',
+            Asr: 'Asr',
+            Maghrib: 'Maghrib',
+            Isha: 'Isha',
+        },
+    },
+    en: {
+        rtl: false,
+        defaultLabel: 'Salati',
+        loading: 'Loading prayer times…',
+        stopAdhan: 'Stop adhan',
+        preferences: 'Preferences…',
+        unavailable: 'Schedule unavailable',
+        errorPrefix: 'Error',
+        errorSuffix: 'error',
+        formatActive: name => `${name} now`,
+        formatNext: (name, remaining) => `Next prayer: ${name} in ${remaining}`,
+        prayers: {
+            Fajr: 'Fajr',
+            Dhuhr: 'Dhuhr',
+            Asr: 'Asr',
+            Maghrib: 'Maghrib',
+            Isha: 'Isha',
+        },
+    },
+    zh: {
+        rtl: false,
+        defaultLabel: 'Salati 礼拜',
+        loading: '正在加载礼拜时间…',
+        stopAdhan: '停止宣礼',
+        preferences: '偏好设置…',
+        unavailable: '时间不可用',
+        errorPrefix: '错误',
+        errorSuffix: '错误',
+        formatActive: name => `${name} 现在`,
+        formatNext: (name, remaining) => `下一次礼拜：${name}—还剩 ${remaining}`,
+        prayers: {
+            Fajr: '晨礼',
+            Dhuhr: '晌礼',
+            Asr: '晡礼',
+            Maghrib: '昏礼',
+            Isha: '宵礼',
+        },
+    },
+};
+
+function getLocale(lang) {
+    return LOCALES[lang] || LOCALES.fr;
+}
+
+// Avoid stale retries hammering the API.
+const REFRESH_ERROR_COOLDOWN_MS = 60_000;
+
+// Cached Intl.DateTimeFormat instances per timezone. Both functions are hot
+// paths called from the periodic tick.
+const _datePartsFormatters = new Map();
+const _dateTimePartsFormatters = new Map();
+
+function getDatePartsFormatter(timeZone) {
+    const key = timeZone ?? '';
+    let fmt = _datePartsFormatters.get(key);
+    if (!fmt) {
+        fmt = new Intl.DateTimeFormat('en-CA', {
+            timeZone: timeZone || undefined,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+        });
+        _datePartsFormatters.set(key, fmt);
+    }
+    return fmt;
+}
+
+function getDateTimePartsFormatter(timeZone) {
+    const key = timeZone ?? '';
+    let fmt = _dateTimePartsFormatters.get(key);
+    if (!fmt) {
+        fmt = new Intl.DateTimeFormat('en-CA', {
+            timeZone: timeZone || undefined,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            hourCycle: 'h23',
+        });
+        _dateTimePartsFormatters.set(key, fmt);
+    }
+    return fmt;
+}
+
+function dateString(date, timeZone = null) {
+    const parts = getDatePartsFormatter(timeZone).formatToParts(date);
+    const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+    return `${values.day}-${values.month}-${values.year}`;
+}
 
 function isLocalTimeZone(timeZone) {
     if (!timeZone)
@@ -24,29 +151,6 @@ function isLocalTimeZone(timeZone) {
     } catch {
         return false;
     }
-}
-
-function dateString(date, timeZone = null) {
-    let year;
-    let month;
-    let day;
-
-    if (!timeZone || isLocalTimeZone(timeZone)) {
-        const localNow = GLib.DateTime.new_now(GLib.TimeZone.new_local());
-        year = localNow.get_year();
-        month = String(localNow.get_month()).padStart(2, '0');
-        day = String(localNow.get_day_of_month()).padStart(2, '0');
-    } else {
-        const parts = new Intl.DateTimeFormat('en-CA', {
-            timeZone,
-            year: 'numeric',
-            month: '2-digit',
-            day: '2-digit',
-        }).formatToParts(date);
-        const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
-        ({year, month, day} = values);
-    }
-    return `${day}-${month}-${year}`;
 }
 
 function shiftDateString(date, days) {
@@ -65,8 +169,12 @@ function timeOnDate(date, time, timeZone = null) {
     if (hour > 23 || minute > 59)
         throw new Error(`Heure de prière invalide : ${time}`);
 
-    const [, day, month, year] = /^(\d{2})-(\d{2})-(\d{4})$/.exec(date);
-    if (!timeZone || isLocalTimeZone(timeZone)) {
+    const dateMatch = /^(\d{2})-(\d{2})-(\d{4})$/.exec(date);
+    if (!dateMatch)
+        throw new Error(`Date de prière invalide : ${date}`);
+    const [, day, month, year] = dateMatch;
+
+    if (isLocalTimeZone(timeZone)) {
         const zonedDate = GLib.DateTime.new(
             GLib.TimeZone.new_local(),
             Number(year),
@@ -79,31 +187,18 @@ function timeOnDate(date, time, timeZone = null) {
         return new Date(zonedDate.to_unix() * 1000);
     }
 
+    const formatter = getDateTimePartsFormatter(timeZone);
     const wallTime = Date.UTC(Number(year), Number(month) - 1, Number(day), hour, minute);
     const getOffset = instant => {
-        const parts = new Intl.DateTimeFormat('en-CA', {
-            timeZone,
-            year: 'numeric',
-            month: '2-digit',
-            day: '2-digit',
-            hour: '2-digit',
-            minute: '2-digit',
-            hourCycle: 'h23',
-        }).formatToParts(new Date(instant));
-        const values = Object.fromEntries(parts.map(part => [part.type, Number(part.value)]));
-        const zonedTime = Date.UTC(
-            values.year,
-            values.month - 1,
-            values.day,
-            values.hour,
-            values.minute
+        const values = Object.fromEntries(
+            formatter.formatToParts(new Date(instant))
+                .map(part => [part.type, Number(part.value)])
         );
-        return zonedTime - instant;
+        return Date.UTC(values.year, values.month - 1, values.day, values.hour, values.minute) - instant;
     };
 
-    let instant = wallTime - getOffset(wallTime);
-    instant = wallTime - getOffset(instant);
-    return new Date(instant);
+    const firstEstimate = wallTime - getOffset(wallTime);
+    return new Date(wallTime - getOffset(firstEstimate));
 }
 
 function formatRemaining(milliseconds) {
@@ -116,11 +211,20 @@ function formatRemaining(milliseconds) {
     return minutes === 0 ? `${hours}h` : `${hours}h${minutes}m`;
 }
 
+function rtlStyle(locale) {
+    return locale.rtl ? 'direction: rtl;' : '';
+}
+
+function headerStyle(locale) {
+    return `font-weight: bold; ${rtlStyle(locale)}`.trim();
+}
+
 export default class SalatiExtension extends Extension {
     enable() {
         this._settings = this.getSettings();
         this._session = new Soup.Session({timeout: 15});
         this._cancellable = new Gio.Cancellable();
+        this._locale = getLocale(this._settings.get_string('language'));
         this._timeZone = null;
         this._today = null;
         this._tomorrow = null;
@@ -131,6 +235,10 @@ export default class SalatiExtension extends Extension {
         this._stoppedAudioProcesses = new Set();
         this._suspendAt = null;
         this._resumeAlarmGraceUntil = 0;
+        this._alarmDay = null;
+        this._lastRefreshError = 0;
+        this._lastErrorMessage = null;
+        this._locationTimeout = 0;
 
         this._button = new PanelMenu.Button(0.0, 'Salati');
         this._indicatorBox = new St.BoxLayout({
@@ -142,27 +250,29 @@ export default class SalatiExtension extends Extension {
         });
         this._indicatorBox.add_child(this._prayerIcon);
         this._label = new St.Label({
-            text: 'Salati',
+            text: this._locale.defaultLabel,
             y_align: Clutter.ActorAlign.CENTER,
-            style: 'margin-left: 6px; direction: rtl;',
+            style: `margin-left: 6px; ${rtlStyle(this._locale)}`.trim(),
         });
         this._indicatorBox.add_child(this._label);
         this._button.add_child(this._indicatorBox);
 
-        this._nextPrayerItem = new PopupMenu.PopupMenuItem('Chargement des horaires…');
+        this._nextPrayerItem = new PopupMenu.PopupMenuItem(this._locale.loading);
         this._nextPrayerItem.setSensitive(false);
-        this._nextPrayerItem.label.set_style('font-weight: bold; direction: rtl;');
+        this._nextPrayerItem.label.set_style(headerStyle(this._locale));
         this._button.menu.addMenuItem(this._nextPrayerItem);
         this._button.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-        this._prayerItems = PRAYERS.map(([key, name]) => {
-            const item = new PopupMenu.PopupMenuItem(`${name}  —  --:--`);
+        this._prayerItems = PRAYERS.map(key => {
+            const item = new PopupMenu.PopupMenuItem(
+                `${this._locale.prayers[key]}  —  --:--`
+            );
             item.setSensitive(false);
-            item.label.set_style('direction: rtl;');
+            item.label.set_style(rtlStyle(this._locale));
             this._button.menu.addMenuItem(item);
             return item;
         });
         this._button.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-        this._stopAdhanItem = new PopupMenu.PopupMenuItem('Arrêter l’adhan');
+        this._stopAdhanItem = new PopupMenu.PopupMenuItem(this._locale.stopAdhan);
         this._stopAdhanItem.connect('activate', () => this._stopAdhan());
         this._stopAdhanItem.hide();
         this._button.menu.addMenuItem(this._stopAdhanItem);
@@ -170,9 +280,9 @@ export default class SalatiExtension extends Extension {
         this._errorItem.setSensitive(false);
         this._errorItem.hide();
         this._button.menu.addMenuItem(this._errorItem);
-        const preferencesItem = new PopupMenu.PopupMenuItem('Préférences…');
-        preferencesItem.connect('activate', () => this.openPreferences());
-        this._button.menu.addMenuItem(preferencesItem);
+        this._preferencesItem = new PopupMenu.PopupMenuItem(this._locale.preferences);
+        this._preferencesItem.connect('activate', () => this.openPreferences());
+        this._button.menu.addMenuItem(this._preferencesItem);
 
         Main.panel.addToStatusArea(this.uuid, this._button);
         if (this._restoreCachedPrayerTimes()) {
@@ -197,6 +307,7 @@ export default class SalatiExtension extends Extension {
             this._settings.connect('changed::country', () => this._locationChanged()),
             this._settings.connect('changed::latitude', () => this._locationChanged()),
             this._settings.connect('changed::longitude', () => this._locationChanged()),
+            this._settings.connect('changed::language', () => this._languageChanged()),
         ];
         this._tickId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 30, () => {
             this._updateCountdown();
@@ -230,6 +341,8 @@ export default class SalatiExtension extends Extension {
         for (const process of this._audioProcesses ?? [])
             process.force_exit();
         this._audioProcesses?.clear();
+        this._stoppedAudioProcesses?.clear();
+        this._playedAlarms?.clear();
         this._button?.destroy();
         this._button = null;
         this._session = null;
@@ -240,6 +353,7 @@ export default class SalatiExtension extends Extension {
         this._timeZone = null;
         this._today = null;
         this._tomorrow = null;
+        this._lastRefreshError = 0;
         if (this._locationTimeout)
             GLib.Source.remove(this._locationTimeout);
         this._locationTimeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, () => {
@@ -247,6 +361,28 @@ export default class SalatiExtension extends Extension {
             this._refresh();
             return GLib.SOURCE_REMOVE;
         });
+    }
+
+    _languageChanged() {
+        this._locale = getLocale(this._settings.get_string('language'));
+        this._label.style = `margin-left: 6px; ${rtlStyle(this._locale)}`.trim();
+        this._nextPrayerItem.label.set_style(headerStyle(this._locale));
+        this._stopAdhanItem.label.text = this._locale.stopAdhan;
+        this._preferencesItem.label.text = this._locale.preferences;
+        this._prayerItems.forEach((item, index) => {
+            item.label.set_style(rtlStyle(this._locale));
+        });
+
+        if (this._errorItem.visible && this._lastErrorMessage) {
+            this._errorItem.label.text = `${this._locale.errorPrefix} : ${this._lastErrorMessage}`;
+            this._label.text = `${this._locale.defaultLabel} — ${this._locale.errorSuffix}`;
+        } else if (!this._today) {
+            this._nextPrayerItem.label.text = this._locale.loading;
+            this._label.text = this._locale.defaultLabel;
+        }
+
+        if (this._today)
+            this._renderPrayerTimes();
     }
 
     _prepareForSleep(preparing) {
@@ -331,6 +467,7 @@ export default class SalatiExtension extends Extension {
         this._timeZone = data.timeZone;
         this._today = data.today;
         this._tomorrow = data.tomorrow;
+        this._alarmDay = data.today.date;
         return true;
     }
 
@@ -369,6 +506,8 @@ export default class SalatiExtension extends Extension {
         if (this._today && this._tomorrow &&
             dateString(new Date(), this._timeZone) === this._today.date)
             return;
+        if (Date.now() - this._lastRefreshError < REFRESH_ERROR_COOLDOWN_MS)
+            return;
 
         this._refreshing = true;
         this._errorItem.hide();
@@ -390,6 +529,7 @@ export default class SalatiExtension extends Extension {
             }
             this._today = {date: today, timings: todayData.timings};
             this._tomorrow = {date: tomorrow, timings: tomorrowData.timings};
+            this._alarmDay = today;
             const cache = JSON.stringify({
                 location: this._locationKey(),
                 timeZone: this._timeZone,
@@ -398,17 +538,21 @@ export default class SalatiExtension extends Extension {
             });
             if (!this._settings.set_string('prayer-times-cache', cache))
                 console.error('Salati: impossible d’enregistrer le cache des horaires.');
+            this._lastErrorMessage = null;
+            this._label.text = this._locale.defaultLabel;
             this._renderPrayerTimes();
             this._checkAlarms();
 
         } catch (error) {
             if (!this._button || this._cancellable.is_cancelled())
                 return;
+            this._lastRefreshError = Date.now();
             console.error(`Salati: impossible de récupérer les horaires : ${error.message}`);
-            this._errorItem.label.text = `Erreur : ${error.message}`;
+            this._lastErrorMessage = error.message;
+            this._errorItem.label.text = `${this._locale.errorPrefix} : ${this._lastErrorMessage}`;
             this._errorItem.show();
-            this._nextPrayerItem.label.text = 'Horaires indisponibles';
-            this._label.text = 'Salati — erreur';
+            this._nextPrayerItem.label.text = this._locale.unavailable;
+            this._label.text = `${this._locale.defaultLabel} — ${this._locale.errorSuffix}`;
         } finally {
             this._refreshing = false;
             if (this._refreshAgain && this._button) {
@@ -422,9 +566,9 @@ export default class SalatiExtension extends Extension {
         if (!this._today)
             return;
         this._prayerItems.forEach((item, index) => {
-            const [key, name] = PRAYERS[index];
+            const key = PRAYERS[index];
             const time = this._today.timings[key]?.slice(0, 5);
-            item.label.text = `${name}  —  ${time || '--:--'}`;
+            item.label.text = `${this._locale.prayers[key]}  —  ${time || '--:--'}`;
         });
         this._updateCountdown();
     }
@@ -436,31 +580,31 @@ export default class SalatiExtension extends Extension {
         const now = new Date();
         let activePrayer = null;
         for (const day of [this._today, this._tomorrow]) {
-            for (const [key, name] of PRAYERS) {
+            for (const key of PRAYERS) {
                 const time = day.timings[key]?.slice(0, 5);
                 if (!time)
                     continue;
 
                 const at = timeOnDate(day.date, time, this._timeZone);
                 if (now >= at && now.getTime() < at.getTime() + 10 * 60_000)
-                    activePrayer = {name};
+                    activePrayer = {name: this._locale.prayers[key]};
             }
         }
         if (activePrayer) {
             this._prayerIcon.hide();
-            this._label.text = `${activePrayer.name} maintenant`;
+            this._label.text = this._locale.formatActive(activePrayer.name);
         } else {
             this._prayerIcon.show();
         }
 
         let next = null;
-        for (const [key, name] of PRAYERS) {
+        for (const key of PRAYERS) {
             const time = this._today.timings[key]?.slice(0, 5);
             if (!time)
                 continue;
             const at = timeOnDate(this._today.date, time, this._timeZone);
             if (at > now) {
-                next = {key, name, at};
+                next = {key, name: this._locale.prayers[key], at};
                 break;
             }
         }
@@ -470,7 +614,7 @@ export default class SalatiExtension extends Extension {
             if (fajr)
                 next = {
                     key: 'Fajr',
-                    name: 'Fajr',
+                    name: this._locale.prayers.Fajr,
                     at: timeOnDate(this._tomorrow.date, fajr, this._timeZone),
                 };
         }
@@ -480,9 +624,12 @@ export default class SalatiExtension extends Extension {
         const remaining = formatRemaining(next.at.getTime() - now.getTime());
         if (!activePrayer)
             this._label.text = `${next.name} — ${remaining}`;
-        this._nextPrayerItem.label.text = `Prochaine prière : ${next.name} dans ${remaining}`;
+        this._nextPrayerItem.label.text = this._locale.formatNext(next.name, remaining);
         this._prayerItems.forEach((item, index) => {
-            item.label.set_style(PRAYERS[index][0] === next.key ? 'font-weight: bold;' : null);
+            const isNext = PRAYERS[index] === next.key;
+            item.label.set_style(isNext
+                ? headerStyle(this._locale)
+                : rtlStyle(this._locale));
         });
     }
 
@@ -503,7 +650,7 @@ export default class SalatiExtension extends Extension {
         for (const day of [this._today, this._tomorrow]) {
             if (!day)
                 continue;
-            for (const [key] of PRAYERS) {
+            for (const key of PRAYERS) {
                 const time = day.timings[key]?.slice(0, 5);
                 if (!time)
                     continue;

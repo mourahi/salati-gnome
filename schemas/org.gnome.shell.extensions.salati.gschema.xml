@@ -32,5 +32,9 @@
       <default>''</default>
       <summary>Cache local des horaires de prière</summary>
     </key>
+    <key name="language" type="s">
+      <default>'fr'</default>
+      <summary>Langue d'affichage</summary>
+    </key>
   </schema>
 </schemalist>
