@@ -203,10 +203,12 @@ function rtlStyle(locale) {
     return locale.rtl ? 'direction: rtl;' : '';
 }
 
-function prayerRowStyle(locale, bold = false) {
+function prayerRowStyle(locale, isNext = false) {
     const parts = ['text-align: center'];
-    if (bold)
+    if (isNext) {
         parts.push('font-weight: bold');
+        parts.push('color: #f5c04a');
+    }
     if (locale.rtl)
         parts.push('direction: rtl');
     return parts.join('; ');
