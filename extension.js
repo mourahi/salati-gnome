@@ -471,29 +471,99 @@ export default class SalatiExtension extends Extension {
         return true;
     }
 
-    async _fetchDay(date) {
-        const message = Soup.Message.new('GET', this._apiUrl(date));
-        const bytes = await new Promise((resolve, reject) => {
+    _httpGetViaSoup(url) {
+        return new Promise((resolve, reject) => {
+            const message = Soup.Message.new('GET', url);
             this._session.send_and_read_async(
                 message,
                 GLib.PRIORITY_DEFAULT,
                 this._cancellable,
                 (session, result) => {
                     try {
-                        resolve(session.send_and_read_finish(result));
+                        const bytes = session.send_and_read_finish(result);
+                        if (message.status_code < 200 || message.status_code >= 300)
+                            reject(new Error(`Erreur HTTP ${message.status_code}`));
+                        else
+                            resolve(new TextDecoder().decode(bytes.get_data()));
                     } catch (error) {
                         reject(error);
                     }
                 }
             );
         });
-        if (message.status_code < 200 || message.status_code >= 300)
-            throw new Error(`Erreur HTTP ${message.status_code}`);
+    }
 
-        const response = JSON.parse(new TextDecoder().decode(bytes.get_data()));
-        if (response.code !== 200 || !response.data?.timings)
-            throw new Error(response.status || 'Réponse API invalide');
-        return response.data;
+    _httpGetViaCurl(url) {
+        return new Promise((resolve, reject) => {
+            let proc;
+            try {
+                proc = Gio.Subprocess.new(
+                    ['curl', '-sS', '-m', '30', '--connect-timeout', '10',
+                     '-w', '\n%{http_code}', url],
+                    Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE
+                );
+            } catch (error) {
+                reject(new Error(`curl indisponible : ${error.message}`));
+                return;
+            }
+            proc.communicate_utf8_async(null, this._cancellable, (subprocess, result) => {
+                let success, stdout, stderr;
+                try {
+                    [success, stdout, stderr] = subprocess.communicate_utf8_finish(result);
+                } catch (error) {
+                    reject(error);
+                    return;
+                }
+                const text = (stdout ?? '').trimEnd();
+                const nl = text.lastIndexOf('\n');
+                const httpCode = nl >= 0 ? Number.parseInt(text.slice(nl + 1), 10) : NaN;
+                const body = nl >= 0 ? text.slice(0, nl) : text;
+                if (!success || isNaN(httpCode) || httpCode < 200 || httpCode >= 300) {
+                    const detail = stderr?.trim() || `HTTP ${isNaN(httpCode) ? '?' : httpCode}`;
+                    reject(new Error(`curl : ${detail}`));
+                    return;
+                }
+                resolve(body);
+            });
+        });
+    }
+
+    async _httpGet(url) {
+        try {
+            return await this._httpGetViaSoup(url);
+        } catch (soupError) {
+            // Do not fall back to a subprocess when the extension is being
+            // disabled or the context was cancelled.
+            if (!this._button || this._cancellable.is_cancelled())
+                throw soupError;
+            // Some GNOME Shell contexts cannot resolve hostnames through the
+            // Soup resolver; curl uses the system resolver and succeeds.
+            console.error(`Salati: Soup a échoué (${soupError.message}), repli sur curl`);
+            return await this._httpGetViaCurl(url);
+        }
+    }
+
+    async _fetchDay(date) {
+        const url = this._apiUrl(date);
+        // Retry the request a few times: network is sometimes flaky, and the
+        // first attempt can fail on a transient DNS/connectivity hiccup.
+        let lastError = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+                const raw = await this._httpGet(url);
+                const response = JSON.parse(raw);
+                if (response.code !== 200 || !response.data?.timings)
+                    throw new Error(response.status || 'Réponse API invalide');
+                return response.data;
+            } catch (error) {
+                if (!this._button || this._cancellable.is_cancelled())
+                    throw error;
+                lastError = error;
+                if (attempt < 2)
+                    await new Promise(resolve => setTimeout(resolve, 1500));
+            }
+        }
+        throw lastError || new Error('Échec de la requête API');
     }
 
     async _refresh() {
