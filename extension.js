@@ -612,7 +612,7 @@ export default class SalatiExtension extends Extension {
         }
     }
 
-    _prayerRowText(key, day, now) {
+    _prayerRowText(key, day, now, isNext) {
         const name = this._locale.prayers[key];
         const time = day.timings[key]?.slice(0, 5);
         if (!time)
@@ -620,11 +620,11 @@ export default class SalatiExtension extends Extension {
 
         const at = timeOnDate(day.date, time, this._timeZone);
         const active = now >= at && now.getTime() < at.getTime() + 10 * 60_000;
-        if (active || at.getTime() <= now.getTime())
-            return `${name}  —  ${time}`;
-
-        const remaining = formatRemaining(at.getTime() - now.getTime());
-        return `${name}  —  ${time}  (${remaining})`;
+        const remaining = at.getTime() - now.getTime();
+        // Show the remaining countdown only for the nearest upcoming prayer.
+        if (isNext && remaining > 0 && !active)
+            return `${name}  —  ${time}  (${formatRemaining(remaining)})`;
+        return `${name}  —  ${time}`;
     }
 
     _renderPrayerTimes() {
@@ -664,7 +664,7 @@ export default class SalatiExtension extends Extension {
                 continue;
             const at = timeOnDate(this._today.date, time, this._timeZone);
             if (at > now) {
-                next = {key, name: this._locale.prayers[key], at};
+                next = {key, name: this._locale.prayers[key], at, today: true};
                 break;
             }
         }
@@ -676,6 +676,7 @@ export default class SalatiExtension extends Extension {
                     key: 'Fajr',
                     name: this._locale.prayers.Fajr,
                     at: timeOnDate(this._tomorrow.date, fajr, this._timeZone),
+                    today: false,
                 };
         }
 
@@ -685,8 +686,8 @@ export default class SalatiExtension extends Extension {
         // Update each prayer row: name + time + remaining countdown.
         this._prayerItems.forEach((item, index) => {
             const key = PRAYERS[index];
-            item.label.text = this._prayerRowText(key, this._today, now);
-            const isNext = next && PRAYERS[index] === next.key;
+            const isNext = next && next.today && PRAYERS[index] === next.key;
+            item.label.text = this._prayerRowText(key, this._today, now, isNext);
             item.label.set_style(isNext
                 ? headerStyle(this._locale)
                 : rtlStyle(this._locale));
