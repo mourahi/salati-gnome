@@ -32,12 +32,14 @@ GNOME X11, vous pouvez également vous déconnecter puis vous reconnecter.
 
 - **Compte à rebours** en temps réel vers la prochaine prière, affiché dans
   la barre supérieure (rafraîchi toutes les 30 secondes).
-- **Menu popup** listant les cinq prières du jour, la prochaine prière étant
-  mise en évidence en gras.
+- **Menu popup** listant les cinq prières du jour, centrées, avec heure exacte ;
+  la prochaine prière est mise en évidence (gras + couleur configurable).
 - **Pendant une prière** (10 minutes après le début), son nom remplace
   temporairement l’icône dans la barre.
 - **Choix de la langue** : arabe (RTL), français, anglais ou chinois.
   Basculement instantané depuis les préférences.
+- **Couleur de la prochaine prière** : jaune or, orange, vert, bleu, rouge,
+  teal, violet, rose, blanc ou jaune (choisis dans les préférences).
 - **Sélection de la ville** : recherche dans une liste de ~400 villes
   classées par pays, ou saisie manuelle de latitude / longitude.
 - **Alarme de l’adhan** : lecture automatique au moment de chaque prière
