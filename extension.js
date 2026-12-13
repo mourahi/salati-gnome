@@ -17,14 +17,11 @@ const LOCALES = {
     ar: {
         rtl: true,
         defaultLabel: 'صلاتي',
-        loading: 'جارٍ تحميل المواقيت…',
         stopAdhan: 'إيقاف الأذان',
         preferences: 'التفضيلات…',
-        unavailable: 'المواقيت غير متاحة',
         errorPrefix: 'خطأ',
         errorSuffix: 'خطأ',
         formatActive: name => `${name} الآن`,
-        formatNext: (name, remaining) => `الصلاة القادمة: ${name} — ${remaining}`,
         prayers: {
             Fajr: 'الفجر',
             Dhuhr: 'الظهر',
@@ -36,14 +33,11 @@ const LOCALES = {
     fr: {
         rtl: false,
         defaultLabel: 'Salati',
-        loading: 'Chargement des horaires…',
         stopAdhan: 'Arrêter l’adhan',
         preferences: 'Préférences…',
-        unavailable: 'Horaires indisponibles',
         errorPrefix: 'Erreur',
         errorSuffix: 'erreur',
         formatActive: name => `${name} maintenant`,
-        formatNext: (name, remaining) => `Prochaine prière : ${name} dans ${remaining}`,
         prayers: {
             Fajr: 'Fajr',
             Dhuhr: 'Dhuhr',
@@ -55,14 +49,11 @@ const LOCALES = {
     en: {
         rtl: false,
         defaultLabel: 'Salati',
-        loading: 'Loading prayer times…',
         stopAdhan: 'Stop adhan',
         preferences: 'Preferences…',
-        unavailable: 'Schedule unavailable',
         errorPrefix: 'Error',
         errorSuffix: 'error',
         formatActive: name => `${name} now`,
-        formatNext: (name, remaining) => `Next prayer: ${name} in ${remaining}`,
         prayers: {
             Fajr: 'Fajr',
             Dhuhr: 'Dhuhr',
@@ -74,14 +65,11 @@ const LOCALES = {
     zh: {
         rtl: false,
         defaultLabel: 'Salati 礼拜',
-        loading: '正在加载礼拜时间…',
         stopAdhan: '停止宣礼',
         preferences: '偏好设置…',
-        unavailable: '时间不可用',
         errorPrefix: '错误',
         errorSuffix: '错误',
         formatActive: name => `${name} 现在`,
-        formatNext: (name, remaining) => `下一次礼拜：${name}—还剩 ${remaining}`,
         prayers: {
             Fajr: '晨礼',
             Dhuhr: '晌礼',
@@ -257,11 +245,6 @@ export default class SalatiExtension extends Extension {
         this._indicatorBox.add_child(this._label);
         this._button.add_child(this._indicatorBox);
 
-        this._nextPrayerItem = new PopupMenu.PopupMenuItem(this._locale.loading);
-        this._nextPrayerItem.setSensitive(false);
-        this._nextPrayerItem.label.set_style(headerStyle(this._locale));
-        this._button.menu.addMenuItem(this._nextPrayerItem);
-        this._button.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         this._prayerItems = PRAYERS.map(key => {
             const item = new PopupMenu.PopupMenuItem(
                 `${this._locale.prayers[key]}  —  --:--`
@@ -366,7 +349,6 @@ export default class SalatiExtension extends Extension {
     _languageChanged() {
         this._locale = getLocale(this._settings.get_string('language'));
         this._label.style = `margin-left: 6px; ${rtlStyle(this._locale)}`.trim();
-        this._nextPrayerItem.label.set_style(headerStyle(this._locale));
         this._stopAdhanItem.label.text = this._locale.stopAdhan;
         this._preferencesItem.label.text = this._locale.preferences;
         this._prayerItems.forEach((item, index) => {
@@ -377,7 +359,6 @@ export default class SalatiExtension extends Extension {
             this._errorItem.label.text = `${this._locale.errorPrefix} : ${this._lastErrorMessage}`;
             this._label.text = `${this._locale.defaultLabel} — ${this._locale.errorSuffix}`;
         } else if (!this._today) {
-            this._nextPrayerItem.label.text = this._locale.loading;
             this._label.text = this._locale.defaultLabel;
         }
 
@@ -621,7 +602,6 @@ export default class SalatiExtension extends Extension {
             this._lastErrorMessage = error.message;
             this._errorItem.label.text = `${this._locale.errorPrefix} : ${this._lastErrorMessage}`;
             this._errorItem.show();
-            this._nextPrayerItem.label.text = this._locale.unavailable;
             this._label.text = `${this._locale.defaultLabel} — ${this._locale.errorSuffix}`;
         } finally {
             this._refreshing = false;
@@ -632,14 +612,24 @@ export default class SalatiExtension extends Extension {
         }
     }
 
+    _prayerRowText(key, day, now) {
+        const name = this._locale.prayers[key];
+        const time = day.timings[key]?.slice(0, 5);
+        if (!time)
+            return `${name}  —  --:--`;
+
+        const at = timeOnDate(day.date, time, this._timeZone);
+        const active = now >= at && now.getTime() < at.getTime() + 10 * 60_000;
+        if (active || at.getTime() <= now.getTime())
+            return `${name}  —  ${time}`;
+
+        const remaining = formatRemaining(at.getTime() - now.getTime());
+        return `${name}  —  ${time}  (${remaining})`;
+    }
+
     _renderPrayerTimes() {
         if (!this._today)
             return;
-        this._prayerItems.forEach((item, index) => {
-            const key = PRAYERS[index];
-            const time = this._today.timings[key]?.slice(0, 5);
-            item.label.text = `${this._locale.prayers[key]}  —  ${time || '--:--'}`;
-        });
         this._updateCountdown();
     }
 
@@ -688,15 +678,15 @@ export default class SalatiExtension extends Extension {
                     at: timeOnDate(this._tomorrow.date, fajr, this._timeZone),
                 };
         }
-        if (!next)
-            return;
 
-        const remaining = formatRemaining(next.at.getTime() - now.getTime());
-        if (!activePrayer)
-            this._label.text = `${next.name} — ${remaining}`;
-        this._nextPrayerItem.label.text = this._locale.formatNext(next.name, remaining);
+        if (next && !activePrayer)
+            this._label.text = `${next.name} — ${formatRemaining(next.at.getTime() - now.getTime())}`;
+
+        // Update each prayer row: name + time + remaining countdown.
         this._prayerItems.forEach((item, index) => {
-            const isNext = PRAYERS[index] === next.key;
+            const key = PRAYERS[index];
+            item.label.text = this._prayerRowText(key, this._today, now);
+            const isNext = next && PRAYERS[index] === next.key;
             item.label.set_style(isNext
                 ? headerStyle(this._locale)
                 : rtlStyle(this._locale));
