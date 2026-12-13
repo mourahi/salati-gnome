@@ -203,8 +203,13 @@ function rtlStyle(locale) {
     return locale.rtl ? 'direction: rtl;' : '';
 }
 
-function headerStyle(locale) {
-    return `font-weight: bold; ${rtlStyle(locale)}`.trim();
+function prayerRowStyle(locale, bold = false) {
+    const parts = ['text-align: center'];
+    if (bold)
+        parts.push('font-weight: bold');
+    if (locale.rtl)
+        parts.push('direction: rtl');
+    return parts.join('; ');
 }
 
 export default class SalatiExtension extends Extension {
@@ -250,7 +255,8 @@ export default class SalatiExtension extends Extension {
                 `${this._locale.prayers[key]}  —  --:--`
             );
             item.setSensitive(false);
-            item.label.set_style(rtlStyle(this._locale));
+            item.label.x_expand = true;
+            item.label.set_style(prayerRowStyle(this._locale, false));
             this._button.menu.addMenuItem(item);
             return item;
         });
@@ -352,7 +358,8 @@ export default class SalatiExtension extends Extension {
         this._stopAdhanItem.label.text = this._locale.stopAdhan;
         this._preferencesItem.label.text = this._locale.preferences;
         this._prayerItems.forEach((item, index) => {
-            item.label.set_style(rtlStyle(this._locale));
+            item.label.x_expand = true;
+            item.label.set_style(prayerRowStyle(this._locale, false));
         });
 
         if (this._errorItem.visible && this._lastErrorMessage) {
@@ -612,19 +619,10 @@ export default class SalatiExtension extends Extension {
         }
     }
 
-    _prayerRowText(key, day, now, isNext) {
+    _prayerRowText(key, day) {
         const name = this._locale.prayers[key];
         const time = day.timings[key]?.slice(0, 5);
-        if (!time)
-            return `${name}  —  --:--`;
-
-        const at = timeOnDate(day.date, time, this._timeZone);
-        const active = now >= at && now.getTime() < at.getTime() + 10 * 60_000;
-        const remaining = at.getTime() - now.getTime();
-        // Show the remaining countdown only for the nearest upcoming prayer.
-        if (isNext && remaining > 0 && !active)
-            return `${name}  —  ${time}  (${formatRemaining(remaining)})`;
-        return `${name}  —  ${time}`;
+        return `${name}  —  ${time || '--:--'}`;
     }
 
     _renderPrayerTimes() {
@@ -683,14 +681,12 @@ export default class SalatiExtension extends Extension {
         if (next && !activePrayer)
             this._label.text = `${next.name} — ${formatRemaining(next.at.getTime() - now.getTime())}`;
 
-        // Update each prayer row: name + time + remaining countdown.
+        // Update each prayer row: name + exact time (centered).
         this._prayerItems.forEach((item, index) => {
             const key = PRAYERS[index];
             const isNext = next && next.today && PRAYERS[index] === next.key;
-            item.label.text = this._prayerRowText(key, this._today, now, isNext);
-            item.label.set_style(isNext
-                ? headerStyle(this._locale)
-                : rtlStyle(this._locale));
+            item.label.text = this._prayerRowText(key, this._today);
+            item.label.set_style(prayerRowStyle(this._locale, isNext));
         });
     }
 
