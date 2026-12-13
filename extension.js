@@ -203,11 +203,11 @@ function rtlStyle(locale) {
     return locale.rtl ? 'direction: rtl;' : '';
 }
 
-function prayerRowStyle(locale, isNext = false) {
+function prayerRowStyle(locale, isNext = false, color = '#f5c04a') {
     const parts = ['text-align: center'];
     if (isNext) {
         parts.push('font-weight: bold');
-        parts.push('color: #f5c04a');
+        parts.push(`color: ${color}`);
     }
     if (locale.rtl)
         parts.push('direction: rtl');
@@ -220,6 +220,7 @@ export default class SalatiExtension extends Extension {
         this._session = new Soup.Session({timeout: 15});
         this._cancellable = new Gio.Cancellable();
         this._locale = getLocale(this._settings.get_string('language'));
+        this._highlightColor = this._getHighlightColor();
         this._timeZone = null;
         this._today = null;
         this._tomorrow = null;
@@ -258,7 +259,7 @@ export default class SalatiExtension extends Extension {
             );
             item.setSensitive(false);
             item.label.x_expand = true;
-            item.label.set_style(prayerRowStyle(this._locale, false));
+            item.label.set_style(prayerRowStyle(this._locale, false, this._highlightColor));
             this._button.menu.addMenuItem(item);
             return item;
         });
@@ -299,6 +300,7 @@ export default class SalatiExtension extends Extension {
             this._settings.connect('changed::latitude', () => this._locationChanged()),
             this._settings.connect('changed::longitude', () => this._locationChanged()),
             this._settings.connect('changed::language', () => this._languageChanged()),
+            this._settings.connect('changed::highlight-color', () => this._highlightColorChanged()),
         ];
         this._tickId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 30, () => {
             this._updateCountdown();
@@ -340,6 +342,17 @@ export default class SalatiExtension extends Extension {
         this._settings = null;
     }
 
+    _getHighlightColor() {
+        const color = (this._settings.get_string('highlight-color') || '').trim();
+        return /^#[0-9a-fA-F]{6}$/.test(color) ? color : '#f5c04a';
+    }
+
+    _highlightColorChanged() {
+        this._highlightColor = this._getHighlightColor();
+        if (this._today)
+            this._renderPrayerTimes();
+    }
+
     _locationChanged() {
         this._timeZone = null;
         this._today = null;
@@ -361,7 +374,7 @@ export default class SalatiExtension extends Extension {
         this._preferencesItem.label.text = this._locale.preferences;
         this._prayerItems.forEach((item, index) => {
             item.label.x_expand = true;
-            item.label.set_style(prayerRowStyle(this._locale, false));
+            item.label.set_style(prayerRowStyle(this._locale, false, this._highlightColor));
         });
 
         if (this._errorItem.visible && this._lastErrorMessage) {
@@ -688,7 +701,7 @@ export default class SalatiExtension extends Extension {
             const key = PRAYERS[index];
             const isNext = next && next.today && PRAYERS[index] === next.key;
             item.label.text = this._prayerRowText(key, this._today);
-            item.label.set_style(prayerRowStyle(this._locale, isNext));
+            item.label.set_style(prayerRowStyle(this._locale, isNext, this._highlightColor));
         });
     }
 

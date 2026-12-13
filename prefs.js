@@ -12,6 +12,20 @@ const LANGUAGES = [
     {code: 'zh', name: '中文'},
 ];
 
+// Pre-approved highlight colors for the next-prayer row.
+const PRESET_COLORS = [
+    {name: 'Jaune or', hex: '#f5c04a'},
+    {name: 'Orange', hex: '#f08a24'},
+    {name: 'Vert', hex: '#5fba5f'},
+    {name: 'Bleu', hex: '#4a90d9'},
+    {name: 'Rouge', hex: '#e05252'},
+    {name: 'Teal', hex: '#2fb3a8'},
+    {name: 'Violet', hex: '#9b6dd8'},
+    {name: 'Rose', hex: '#e36fb8'},
+    {name: 'Blanc', hex: '#e8e8e8'},
+    {name: 'Jaune', hex: '#e8d44a'},
+];
+
 // Curated list of cities recognised by the Aladhan timingsByCity endpoint.
 // Sorted by country (alphabetical, French), then by city within country.
 const CITIES = [
@@ -530,7 +544,7 @@ export default class SalatiPreferences extends ExtensionPreferences {
 
         const displayGroup = new Adw.PreferencesGroup({
             title: 'Affichage',
-            description: 'Choisissez la langue de l’interface et des horaires.',
+            description: 'Choisissez la langue et la couleur de la prochaine prière.',
         });
         const languageRow = new Adw.ComboRow({
             title: 'Langue',
@@ -544,6 +558,19 @@ export default class SalatiPreferences extends ExtensionPreferences {
                 settings.set_string('language', code);
         });
         displayGroup.add(languageRow);
+
+        const colorRow = new Adw.ComboRow({
+            title: 'Couleur de la prochaine prière',
+            model: Gtk.StringList.new(PRESET_COLORS.map(c => c.name)),
+        });
+        const currentColor = settings.get_string('highlight-color');
+        colorRow.selected = Math.max(0, PRESET_COLORS.findIndex(c => c.hex === currentColor));
+        colorRow.connect('notify::selected', () => {
+            const hex = PRESET_COLORS[colorRow.selected]?.hex;
+            if (hex)
+                settings.set_string('highlight-color', hex);
+        });
+        displayGroup.add(colorRow);
         page.add(displayGroup);
 
         const locationGroup = new Adw.PreferencesGroup({

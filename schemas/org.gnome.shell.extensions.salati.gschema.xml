@@ -36,5 +36,9 @@
       <default>'fr'</default>
       <summary>Langue d'affichage</summary>
     </key>
+    <key name="highlight-color" type="s">
+      <default>'#f5c04a'</default>
+      <summary>Couleur de la prochaine prière</summary>
+    </key>
   </schema>
 </schemalist>
